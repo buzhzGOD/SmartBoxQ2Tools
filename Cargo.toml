@@ -1,0 +1,15 @@
+[workspace]
+members = ["crates/q2-cleaner", "launcher"]
+default-members = ["crates/q2-cleaner"]
+resolver = "2"
+
+[workspace.package]
+version = "0.2.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/buzhzGOD/SmartBoxQ2Tools"
+
+[profile.release]
+strip = true
+lto = "thin"
+codegen-units = 1

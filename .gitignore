@@ -1,0 +1,12 @@
+/target
+**/target
+/device-data/*
+!/device-data/.gitkeep
+/profiles/user/*
+!/profiles/user/.gitkeep
+*.apk
+*.idsig
+*.keystore
+*.jks
+local.properties
+.DS_Store

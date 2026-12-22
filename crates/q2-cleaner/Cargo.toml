@@ -1,0 +1,19 @@
+[package]
+name = "smartbox-q2-cleaner"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Безопасный ADB-cleaner и проверка профилей для Smart Box Q2"
+
+[[bin]]
+name = "smartbox-q2"
+path = "src/main.rs"
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+clap = { version = "4", features = ["derive"] }
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
