@@ -15,6 +15,7 @@ android-activity = { version = "0.6.2", features = ["native-activity"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 eframe = { version = "0.38.1", default-features = false, features = ["glow", "default_fonts", "android-native-activity"] }
 jni = "0.21.1"
+log = "0.4"
 
 [package.metadata.android]
 package = "local.smartboxq2.launcher"

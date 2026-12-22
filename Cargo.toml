@@ -3,6 +3,18 @@ members = ["crates/q2-cleaner", "launcher"]
 default-members = ["crates/q2-cleaner"]
 resolver = "2"
 
+# Локальный патч egui_glow: Mali-400 (OpenGL ES 2.0) не принимает
+# `#if defined(GL_FRAGMENT_PRECISION_HIGH) && ... == 1` в GLSL-препроцессоре.
+[patch.crates-io]
+egui_glow = { path = "vendor/egui_glow" }
+# Локальный патч winit: android-activity 0.6 ждёт завершения android_main()
+# при Destroy Activity; стоковый winit игнорирует Destroy, и после HOME
+# лончер зависает на чёрном Starting window.
+winit = { path = "vendor/winit" }
+# Локальный патч eframe: save_and_destroy() не должен паниковать, если
+# Android уже уничтожил окно Activity (on_suspend), а процесс остаётся жив.
+eframe = { path = "vendor/eframe" }
+
 [workspace.package]
 version = "0.2.0"
 edition = "2021"

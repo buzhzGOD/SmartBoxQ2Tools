@@ -45,7 +45,11 @@ impl AndroidApi {
         let Ok(mut env) = vm.attach_current_thread() else {
             return Vec::new();
         };
-        fetch_apps(&mut env, &self.activity()).unwrap_or_default()
+        let activity = self.activity();
+        // Локальные JNI-ссылки в нативном потоке не освобождаются автоматически:
+        // ограничиваем кадр, иначе таблица ссылок переполняется на большом списке приложений.
+        env.with_local_frame(64, |env| fetch_apps(env, &activity))
+            .unwrap_or_default()
     }
 
     pub fn load_favorites(&self) -> Vec<String> {
@@ -54,7 +58,7 @@ impl AndroidApi {
             return Vec::new();
         };
         let activity = self.activity();
-        let result = (|| -> jni::errors::Result<String> {
+        let result = env.with_local_frame(16, |env| -> jni::errors::Result<String> {
             let name = env.new_string("launcher")?;
             let prefs = env
                 .call_method(
@@ -80,7 +84,7 @@ impl AndroidApi {
             let value = JString::from(value);
             let text = env.get_string(&value)?;
             Ok(text.into())
-        })();
+        });
         match result {
             Ok(text) => text
                 .lines()
@@ -98,7 +102,7 @@ impl AndroidApi {
             return;
         };
         let activity = self.activity();
-        let _ = (|| -> jni::errors::Result<()> {
+        let _ = env.with_local_frame(16, |env| -> jni::errors::Result<()> {
             let name = env.new_string("launcher")?;
             let prefs = env
                 .call_method(
@@ -126,7 +130,7 @@ impl AndroidApi {
             )?;
             env.call_method(&editor, "apply", "()V", &[])?;
             Ok(())
-        })();
+        });
     }
 
     pub fn launch_app(&self, package: &str, activity_class: &str) -> bool {
@@ -135,7 +139,7 @@ impl AndroidApi {
             return false;
         };
         let activity = self.activity();
-        (|| -> jni::errors::Result<()> {
+        env.with_local_frame(16, |env| -> jni::errors::Result<()> {
             let intent = env.new_object("android/content/Intent", "()V", &[])?;
             let package_string = env.new_string(package)?;
             let class_string = env.new_string(activity_class)?;
@@ -163,7 +167,7 @@ impl AndroidApi {
                 &[JValue::Object(&intent)],
             )?;
             Ok(())
-        })()
+        })
         .is_ok()
     }
 
@@ -173,7 +177,7 @@ impl AndroidApi {
             return false;
         };
         let activity = self.activity();
-        (|| -> jni::errors::Result<()> {
+        env.with_local_frame(16, |env| -> jni::errors::Result<()> {
             let action_string = env.new_string(action)?;
             let intent = env.new_object(
                 "android/content/Intent",
@@ -193,7 +197,7 @@ impl AndroidApi {
                 &[JValue::Object(&intent)],
             )?;
             Ok(())
-        })()
+        })
         .is_ok()
     }
 
@@ -212,51 +216,52 @@ impl AndroidApi {
             return false;
         };
         let activity = self.activity();
-        let opened = (|| -> jni::errors::Result<()> {
-            let service = env.new_string("role")?;
-            let manager = env
-                .call_method(
+        let opened = env
+            .with_local_frame(16, |env| -> jni::errors::Result<()> {
+                let service = env.new_string("role")?;
+                let manager = env
+                    .call_method(
+                        &activity,
+                        "getSystemService",
+                        "(Ljava/lang/String;)Ljava/lang/Object;",
+                        &[JValue::Object(&service)],
+                    )?
+                    .l()?;
+                if manager.is_null() {
+                    return Err(jni::errors::Error::NullPtr("RoleManager"));
+                }
+                let home_role = env.new_string("android.app.role.HOME")?;
+                let available = env
+                    .call_method(
+                        &manager,
+                        "isRoleAvailable",
+                        "(Ljava/lang/String;)Z",
+                        &[JValue::Object(&home_role)],
+                    )?
+                    .z()?;
+                if !available {
+                    return Err(jni::errors::Error::NullPtr("role unavailable"));
+                }
+                let request = env
+                    .call_method(
+                        &manager,
+                        "createRequestRoleIntent",
+                        "(Ljava/lang/String;)Landroid/content/Intent;",
+                        &[JValue::Object(&home_role)],
+                    )?
+                    .l()?;
+                if request.is_null() {
+                    return Err(jni::errors::Error::NullPtr("role intent"));
+                }
+                env.call_method(
                     &activity,
-                    "getSystemService",
-                    "(Ljava/lang/String;)Ljava/lang/Object;",
-                    &[JValue::Object(&service)],
-                )?
-                .l()?;
-            if manager.is_null() {
-                return Err(jni::errors::Error::NullPtr("RoleManager"));
-            }
-            let home_role = env.new_string("android.app.role.HOME")?;
-            let available = env
-                .call_method(
-                    &manager,
-                    "isRoleAvailable",
-                    "(Ljava/lang/String;)Z",
-                    &[JValue::Object(&home_role)],
-                )?
-                .z()?;
-            if !available {
-                return Err(jni::errors::Error::NullPtr("role unavailable"));
-            }
-            let request = env
-                .call_method(
-                    &manager,
-                    "createRequestRoleIntent",
-                    "(Ljava/lang/String;)Landroid/content/Intent;",
-                    &[JValue::Object(&home_role)],
-                )?
-                .l()?;
-            if request.is_null() {
-                return Err(jni::errors::Error::NullPtr("role intent"));
-            }
-            env.call_method(
-                &activity,
-                "startActivity",
-                "(Landroid/content/Intent;)V",
-                &[JValue::Object(&request)],
-            )?;
-            Ok(())
-        })()
-        .is_ok();
+                    "startActivity",
+                    "(Landroid/content/Intent;)V",
+                    &[JValue::Object(&request)],
+                )?;
+                Ok(())
+            })
+            .is_ok();
         opened || self.open_home_settings()
     }
 
@@ -267,7 +272,7 @@ impl AndroidApi {
             return;
         };
         let activity = self.activity();
-        let _ = (|| -> jni::errors::Result<()> {
+        let _ = env.with_local_frame(16, |env| -> jni::errors::Result<()> {
             let text = env.new_string(message)?;
             let toast = env
                 .call_static_method(
@@ -283,7 +288,7 @@ impl AndroidApi {
                 .l()?;
             env.call_method(&toast, "show", "()V", &[])?;
             Ok(())
-        })();
+        });
     }
 }
 
@@ -295,10 +300,7 @@ fn jstring_to_rust(env: &mut JNIEnv<'_>, object: &JObject<'_>) -> Option<String>
     env.get_string(&string).ok().map(Into::into)
 }
 
-fn fetch_apps<'a>(
-    env: &mut JNIEnv<'a>,
-    activity: &JObject<'a>,
-) -> jni::errors::Result<Vec<AppEntry>> {
+fn fetch_apps(env: &mut JNIEnv<'_>, activity: &JObject<'_>) -> jni::errors::Result<Vec<AppEntry>> {
     let package_manager = env
         .call_method(
             activity,
@@ -336,76 +338,79 @@ fn fetch_apps<'a>(
             .l()?;
         let size = env.call_method(&list, "size", "()I", &[])?.i()?;
         for index in 0..size {
-            let resolve = env
-                .call_method(&list, "get", "(I)Ljava/lang/Object;", &[JValue::Int(index)])?
-                .l()?;
-            if resolve.is_null() {
-                continue;
-            }
-            let activity_info = env
-                .get_field(
-                    &resolve,
-                    "activityInfo",
-                    "Landroid/content/pm/ActivityInfo;",
-                )?
-                .l()?;
-            if activity_info.is_null() {
-                continue;
-            }
-            let package = match env
-                .get_field(&activity_info, "packageName", "Ljava/lang/String;")?
-                .l()
-                .ok()
-                .and_then(|value| jstring_to_rust(env, &value))
-            {
-                Some(package) if package != SELF_PACKAGE => package,
-                _ => continue,
-            };
-            if apps.contains_key(&package) {
-                continue;
-            }
-            let class_name = env
-                .get_field(&activity_info, "name", "Ljava/lang/String;")?
-                .l()
-                .ok()
-                .and_then(|value| jstring_to_rust(env, &value))
-                .unwrap_or_default();
-            let label = env
-                .call_method(
-                    &resolve,
-                    "loadLabel",
-                    "(Landroid/content/pm/PackageManager;)Ljava/lang/CharSequence;",
-                    &[JValue::Object(&package_manager)],
-                )
-                .ok()
-                .and_then(|value| value.l().ok())
-                .and_then(|label| {
-                    env.call_method(&label, "toString", "()Ljava/lang/String;", &[])
+            let entry =
+                env.with_local_frame(64, |env| -> jni::errors::Result<Option<AppEntry>> {
+                    let resolve = env
+                        .call_method(&list, "get", "(I)Ljava/lang/Object;", &[JValue::Int(index)])?
+                        .l()?;
+                    if resolve.is_null() {
+                        return Ok(None);
+                    }
+                    let activity_info = env
+                        .get_field(
+                            &resolve,
+                            "activityInfo",
+                            "Landroid/content/pm/ActivityInfo;",
+                        )?
+                        .l()?;
+                    if activity_info.is_null() {
+                        return Ok(None);
+                    }
+                    let package = match env
+                        .get_field(&activity_info, "packageName", "Ljava/lang/String;")?
+                        .l()
+                        .ok()
+                        .and_then(|value| jstring_to_rust(env, &value))
+                    {
+                        Some(package) if package != SELF_PACKAGE => package,
+                        _ => return Ok(None),
+                    };
+                    if apps.contains_key(&package) {
+                        return Ok(None);
+                    }
+                    let class_name = env
+                        .get_field(&activity_info, "name", "Ljava/lang/String;")?
+                        .l()
+                        .ok()
+                        .and_then(|value| jstring_to_rust(env, &value))
+                        .unwrap_or_default();
+                    let label = env
+                        .call_method(
+                            &resolve,
+                            "loadLabel",
+                            "(Landroid/content/pm/PackageManager;)Ljava/lang/CharSequence;",
+                            &[JValue::Object(&package_manager)],
+                        )
                         .ok()
                         .and_then(|value| value.l().ok())
-                        .and_then(|value| jstring_to_rust(env, &value))
-                })
-                .filter(|label| !label.trim().is_empty())
-                .unwrap_or_else(|| package.clone());
-            let drawable = env
-                .call_method(
-                    &resolve,
-                    "loadIcon",
-                    "(Landroid/content/pm/PackageManager;)Landroid/graphics/drawable/Drawable;",
-                    &[JValue::Object(&package_manager)],
-                )
-                .ok()
-                .and_then(|value| value.l().ok());
-            let icon = drawable.and_then(|drawable| load_icon(env, &drawable, ICON_SIZE));
-            apps.insert(
-                package.clone(),
-                AppEntry {
-                    package,
-                    label,
-                    activity: class_name,
-                    icon,
-                },
-            );
+                        .and_then(|label| {
+                            env.call_method(&label, "toString", "()Ljava/lang/String;", &[])
+                                .ok()
+                                .and_then(|value| value.l().ok())
+                                .and_then(|value| jstring_to_rust(env, &value))
+                        })
+                        .filter(|label| !label.trim().is_empty())
+                        .unwrap_or_else(|| package.clone());
+                    let drawable = env
+                    .call_method(
+                        &resolve,
+                        "loadIcon",
+                        "(Landroid/content/pm/PackageManager;)Landroid/graphics/drawable/Drawable;",
+                        &[JValue::Object(&package_manager)],
+                    )
+                    .ok()
+                    .and_then(|value| value.l().ok());
+                    let icon = drawable.and_then(|drawable| load_icon(env, &drawable, ICON_SIZE));
+                    Ok(Some(AppEntry {
+                        package,
+                        label,
+                        activity: class_name,
+                        icon,
+                    }))
+                })?;
+            if let Some(entry) = entry {
+                apps.insert(entry.package.clone(), entry);
+            }
         }
     }
 

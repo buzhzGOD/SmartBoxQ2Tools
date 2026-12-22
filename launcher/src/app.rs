@@ -8,6 +8,7 @@ use eframe::egui::{
 };
 
 use crate::android_api::{AndroidApi, AppEntry};
+use crate::navigation::{move_section, Direction, Section};
 
 const BG: Color32 = Color32::from_rgb(11, 15, 21);
 const TILE: Color32 = Color32::from_rgb(27, 36, 49);
@@ -19,13 +20,7 @@ const TEXT_DIM: Color32 = Color32::from_rgb(155, 170, 192);
 const DIALOG_BG: Color32 = Color32::from_rgb(22, 30, 42);
 const ICON_SIZE: usize = 96;
 const TILE_W: f32 = 190.0;
-const TILE_H: f32 = 158.0;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Section {
-    Favorites,
-    All,
-}
+const TILE_H: f32 = 128.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Modal {
@@ -207,7 +202,7 @@ impl Q2App {
         }
         if let Some(position) = self.favorites.iter().position(|name| name == &tile.package) {
             self.favorites.remove(position);
-            self.show_toast("Убрано из избранного");
+            self.show_toast("Удалено из избранного");
         } else {
             self.favorites.push(tile.package.clone());
             self.show_toast("Добавлено в избранное");
@@ -222,7 +217,7 @@ impl Q2App {
                 0 => {
                     self.modal = Modal::None;
                     if self.api.request_home_role() {
-                        self.show_toast("Выберите Q2 Home в системном окне");
+                        self.show_toast("Выбран Q2 Home в системном меню");
                     } else {
                         self.show_toast("Не удалось открыть выбор Home");
                     }
@@ -289,53 +284,6 @@ impl Q2App {
             }
         }
     }
-
-    fn handle_grid_keys(&mut self, keys: &Keys, favorites: &[Tile], all: &[Tile]) {
-        if keys.escape {
-            self.modal = Modal::BackMenu { selected: 0 };
-            return;
-        }
-        if keys.menu {
-            self.toggle_favorite_selected(favorites, all);
-            return;
-        }
-        if keys.up {
-            if self.section == Section::All && !favorites.is_empty() {
-                self.section = Section::Favorites;
-            }
-            return;
-        }
-        if keys.down {
-            if self.section == Section::Favorites && !all.is_empty() {
-                self.section = Section::All;
-            }
-            return;
-        }
-        match self.section {
-            Section::Favorites => {
-                if favorites.is_empty() {
-                    return;
-                }
-                if keys.left && self.fav_index > 0 {
-                    self.fav_index -= 1;
-                }
-                if keys.right && self.fav_index + 1 < favorites.len() {
-                    self.fav_index += 1;
-                }
-            }
-            Section::All => {
-                if all.is_empty() {
-                    return;
-                }
-                if keys.left && self.all_index > 0 {
-                    self.all_index -= 1;
-                }
-                if keys.right && self.all_index + 1 < all.len() {
-                    self.all_index += 1;
-                }
-            }
-        }
-    }
 }
 
 impl eframe::App for Q2App {
@@ -385,11 +333,53 @@ impl eframe::App for Q2App {
             self.enter_long_handled = false;
         }
 
-        // Построение плиток: избранное и всё остальное (первым идёт Настройки Android).
         let (favorites, all) = self.build_tiles();
         self.normalize_selection(&favorites, &all);
 
-        let clicked = CentralPanel::default()
+        let pointer_dragging = ctx.input(|input| input.pointer.primary_down());
+        if !modal_was_open && keys.escape {
+            self.modal = Modal::BackMenu { selected: 0 };
+        } else if !modal_was_open && keys.menu {
+            self.toggle_favorite_selected(&favorites, &all);
+        } else if !modal_was_open && !keys.enter && !pointer_dragging {
+            let direction = if keys.down {
+                Some(Direction::Down)
+            } else if keys.up {
+                Some(Direction::Up)
+            } else {
+                None
+            };
+            let next_section = direction.map(|direction| {
+                move_section(
+                    self.section,
+                    direction,
+                    !favorites.is_empty(),
+                    !all.is_empty(),
+                )
+            });
+            if let Some(next) = next_section.filter(|next| *next != self.section) {
+                self.section = next;
+                match next {
+                    Section::Favorites => self.fav_index = 0,
+                    Section::All => self.all_index = 0,
+                }
+            } else if keys.left {
+                match self.section {
+                    Section::Favorites if self.fav_index > 0 => self.fav_index -= 1,
+                    Section::All if self.all_index > 0 => self.all_index -= 1,
+                    _ => {}
+                }
+            } else if keys.right {
+                match self.section {
+                    Section::Favorites if self.fav_index + 1 < favorites.len() => {
+                        self.fav_index += 1
+                    }
+                    Section::All if self.all_index + 1 < all.len() => self.all_index += 1,
+                    _ => {}
+                }
+            }
+        }
+        let inner = CentralPanel::default()
             .frame(
                 Frame::new()
                     .fill(BG)
@@ -411,66 +401,51 @@ impl eframe::App for Q2App {
                         );
                     });
                 });
-                ui.add_space(6.0);
+                ui.add_space(2.0);
                 ui.label(
                     RichText::new("OK — открыть · удерживать OK — в избранное · Back — меню")
                         .font(FontId::proportional(16.0))
                         .color(TEXT_DIM),
                 );
                 ui.add_space(18.0);
-
-                ui.label(
-                    RichText::new("Избранное")
-                        .font(FontId::proportional(22.0))
-                        .color(TEXT_DIM),
-                );
-                ui.add_space(8.0);
-                if favorites.is_empty() {
-                    ui.allocate_ui_with_layout(
-                        Vec2::new(ui.available_width(), TILE_H),
-                        Layout::left_to_right(Align::Center),
-                        |ui| {
-                            ui.label(
-                                RichText::new(
-                                    "Добавьте приложение из списка ниже: Menu или удержание OK",
-                                )
+                match self.section {
+                    Section::Favorites => {
+                        ui.label(
+                            RichText::new("Избранное")
                                 .font(FontId::proportional(18.0))
                                 .color(TEXT_DIM),
+                        );
+                        ui.add_space(6.0);
+                        clicked = draw_row(
+                            ui,
+                            "favorites-row",
+                            &favorites,
+                            Some(self.fav_index),
+                            Section::Favorites,
+                        );
+                    }
+                    Section::All => {
+                        ui.label(
+                            RichText::new("Все приложения")
+                                .font(FontId::proportional(18.0))
+                                .color(TEXT_DIM),
+                        );
+                        ui.add_space(6.0);
+                        if all.is_empty() {
+                            ui.label(
+                                RichText::new("Приложения не найдены")
+                                    .font(FontId::proportional(18.0))
+                                    .color(TEXT_DIM),
                             );
-                        },
-                    );
-                } else {
-                    let selected = (self.section == Section::Favorites).then_some(self.fav_index);
-                    clicked = draw_row(
-                        ui,
-                        "favorites-row",
-                        &favorites,
-                        selected,
-                        Section::Favorites,
-                    )
-                    .or(clicked);
-                }
-
-                ui.add_space(18.0);
-                ui.label(
-                    RichText::new("Все приложения")
-                        .font(FontId::proportional(22.0))
-                        .color(TEXT_DIM),
-                );
-                ui.add_space(8.0);
-                if all.is_empty() {
-                    ui.label(
-                        RichText::new("Приложения не найдены")
-                            .font(FontId::proportional(18.0))
-                            .color(TEXT_DIM),
-                    );
-                } else {
-                    let selected = (self.section == Section::All).then_some(self.all_index);
-                    clicked = draw_row(ui, "all-row", &all, selected, Section::All).or(clicked);
+                        } else {
+                            clicked =
+                                draw_row(ui, "all-row", &all, Some(self.all_index), Section::All);
+                        }
+                    }
                 }
                 clicked
-            })
-            .inner;
+            });
+        let clicked = inner.inner;
 
         if !modal_was_open {
             if let Some((section, index, tile)) = clicked {
@@ -480,36 +455,27 @@ impl eframe::App for Q2App {
                     Section::All => self.all_index = index,
                 }
                 self.activate_tile(&tile);
-            } else {
-                let grid_keys = Keys {
-                    enter: false,
-                    ..keys
-                };
-                self.handle_grid_keys(&grid_keys, &favorites, &all);
-
-                // Удержание OK переключает избранное, короткое нажатие открывает плитку.
-                if self.modal == Modal::None && !grid_keys.escape && !grid_keys.menu {
-                    if keys.enter_down {
-                        if self.enter_down_at.is_none() {
-                            self.enter_down_at = Some(Instant::now());
-                            self.enter_long_handled = false;
-                        }
-                        let elapsed = self
-                            .enter_down_at
-                            .map(|at| at.elapsed())
-                            .unwrap_or_default();
-                        if elapsed >= Duration::from_millis(650) && !self.enter_long_handled {
-                            self.enter_long_handled = true;
-                            self.toggle_favorite_selected(&favorites, &all);
-                        }
-                        ctx.request_repaint_after(Duration::from_millis(50));
-                    } else if self.enter_down_at.is_some() {
-                        let long = self.enter_long_handled;
-                        self.enter_down_at = None;
-                        if !long {
-                            if let Some(tile) = self.selected_tile(&favorites, &all) {
-                                self.activate_tile(&tile);
-                            }
+            } else if self.modal == Modal::None {
+                if keys.enter_down {
+                    if self.enter_down_at.is_none() {
+                        self.enter_down_at = Some(Instant::now());
+                        self.enter_long_handled = false;
+                    }
+                    let elapsed = self
+                        .enter_down_at
+                        .map(|at| at.elapsed())
+                        .unwrap_or_default();
+                    if elapsed >= Duration::from_millis(650) && !self.enter_long_handled {
+                        self.enter_long_handled = true;
+                        self.toggle_favorite_selected(&favorites, &all);
+                    }
+                    ctx.request_repaint_after(Duration::from_millis(50));
+                } else if self.enter_down_at.is_some() {
+                    let long = self.enter_long_handled;
+                    self.enter_down_at = None;
+                    if !long {
+                        if let Some(tile) = self.selected_tile(&favorites, &all) {
+                            self.activate_tile(&tile);
                         }
                     }
                 }
@@ -545,7 +511,6 @@ impl eframe::App for Q2App {
         ctx.request_repaint_after(Duration::from_secs(10));
     }
 }
-
 #[derive(Clone, Copy)]
 struct Keys {
     left: bool,
@@ -618,18 +583,37 @@ fn draw_tile(ui: &mut egui::Ui, tile: &Tile, selected: bool) -> egui::Response {
         );
     } else {
         painter.circle_filled(icon_center, 30.0, Color32::from_rgb(52, 72, 100));
-        let fallback = if tile.is_settings {
-            "⚙".to_string()
+        if tile.is_settings {
+            for (offset, knob) in [(-11.0, -5.0), (0.0, 8.0), (11.0, -8.0)] {
+                let y = icon_center.y + offset;
+                painter.line_segment(
+                    [
+                        Pos2::new(icon_center.x - 17.0, y),
+                        Pos2::new(icon_center.x + 17.0, y),
+                    ],
+                    Stroke::new(2.0, TEXT),
+                );
+                painter.circle_filled(
+                    Pos2::new(icon_center.x + knob, y),
+                    4.2,
+                    Color32::from_rgb(52, 72, 100),
+                );
+                painter.circle_stroke(
+                    Pos2::new(icon_center.x + knob, y),
+                    4.2,
+                    Stroke::new(2.0, TEXT),
+                );
+            }
         } else {
-            tile.label.chars().next().unwrap_or('?').to_string()
-        };
-        painter.text(
-            icon_center,
-            Align2::CENTER_CENTER,
-            fallback,
-            FontId::proportional(30.0),
-            TEXT,
-        );
+            let fallback = tile.label.chars().next().unwrap_or('?').to_string();
+            painter.text(
+                icon_center,
+                Align2::CENTER_CENTER,
+                fallback,
+                FontId::proportional(30.0),
+                TEXT,
+            );
+        }
     }
 
     let label = truncate_label(&tile.label, 22);
